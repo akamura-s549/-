@@ -1,0 +1,288 @@
+# ==========================================
+# AI自動採点システム（無料構成版）
+# OCR + 模範解答比較 + AI採点
+# ==========================================
+
+# 必要ライブラリ
+# pip install pytesseract pdf2image pillow pandas rapidfuzz ollama
+
+import os
+import re
+import pandas as pd
+import pytesseract
+
+from pdf2image import convert_from_path
+from rapidfuzz import fuzz
+import ollama
+
+# ==========================================
+# OCR設定
+# ==========================================
+
+# Tesseractのパス（Windows）
+pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+
+# ==========================================
+# PDF → OCR
+# ==========================================
+
+def pdf_to_text(pdf_path):
+
+    pages = convert_from_path(pdf_path, dpi=300)
+
+    full_text = ""
+
+    for page in pages:
+        text = pytesseract.image_to_string(
+            page,
+            lang="jpn"
+        )
+
+        full_text += text + "\n"
+
+    return full_text
+
+
+# ==========================================
+# 問題ごとに回答抽出
+# ==========================================
+
+def extract_answers(text):
+
+    answers = {}
+
+    pattern = r"問(\d+)\s*(.*?)(?=問\d+|$)"
+
+    matches = re.findall(pattern, text, re.S)
+
+    for q_no, answer in matches:
+        answers[f"Q{q_no}"] = answer.strip()
+
+    return answers
+
+
+# ==========================================
+# 模範解答
+# ==========================================
+
+correct_answers = {
+
+    "Q1": {
+        "answer": "労働安全衛生法",
+        "keywords": ["労働", "安全"],
+        "score": 5
+    },
+
+    "Q2": {
+        "answer": "危険予知活動",
+        "keywords": ["危険", "予知"],
+        "score": 5
+    },
+
+    "Q3": {
+        "answer": "墜落制止用器具",
+        "keywords": ["墜落", "制止"],
+        "score": 5
+    }
+}
+
+# ==========================================
+# 完全一致採点
+# ==========================================
+
+def exact_match(user_answer, correct_answer):
+
+    if user_answer == correct_answer:
+        return True
+
+    return False
+
+
+# ==========================================
+# 類似度採点
+# ==========================================
+
+def similarity_score(user_answer, correct_answer):
+
+    score = fuzz.ratio(user_answer, correct_answer)
+
+    return score
+
+
+# ==========================================
+# キーワード採点
+# ==========================================
+
+def keyword_score(user_answer, keywords):
+
+    count = 0
+
+    for k in keywords:
+
+        if k in user_answer:
+            count += 1
+
+    return count
+
+
+# ==========================================
+# AI採点（Ollama）
+# ==========================================
+
+def ai_grading(question, correct_answer, user_answer, max_score):
+
+    prompt = f"""
+あなたは試験採点者です。
+
+問題:
+{question}
+
+模範解答:
+{correct_answer}
+
+受験者回答:
+{user_answer}
+
+配点:
+{max_score}
+
+以下JSON形式のみで返してください。
+
+{{
+ "score": 数字,
+ "reason": "理由"
+}}
+"""
+
+    response = ollama.chat(
+        model="llama3",
+        messages=[
+            {
+                "role": "user",
+                "content": prompt
+            }
+        ]
+    )
+
+    return response["message"]["content"]
+
+
+# ==========================================
+# 採点処理
+# ==========================================
+
+def grade_exam(answers):
+
+    results = []
+
+    total_score = 0
+
+    for q_no, master in correct_answers.items():
+
+        user_answer = answers.get(q_no, "")
+
+        correct_answer = master["answer"]
+
+        keywords = master["keywords"]
+
+        max_score = master["score"]
+
+        # 完全一致
+        if exact_match(user_answer, correct_answer):
+
+            score = max_score
+            method = "完全一致"
+
+        else:
+
+            # 類似度
+            sim = similarity_score(
+                user_answer,
+                correct_answer
+            )
+
+            # キーワード
+            key_score = keyword_score(
+                user_answer,
+                keywords
+            )
+
+            # 仮点数
+            score = min(
+                max_score,
+                int(sim / 20) + key_score
+            )
+
+            method = "類似＋キーワード"
+
+        total_score += score
+
+        results.append({
+            "問題": q_no,
+            "回答": user_answer,
+            "点数": score,
+            "方式": method
+        })
+
+    return results, total_score
+
+
+# ==========================================
+# CSV出力
+# ==========================================
+
+def save_csv(results, total_score, exam_no):
+
+    df = pd.DataFrame(results)
+
+    df.loc[len(df)] = [
+        "合計",
+        "",
+        total_score,
+        ""
+    ]
+
+    filename = f"{exam_no}_採点結果.csv"
+
+    df.to_csv(
+        filename,
+        index=False,
+        encoding="utf-8-sig"
+    )
+
+    print(f"保存完了: {filename}")
+
+
+# ==========================================
+# メイン処理
+# ==========================================
+
+if __name__ == "__main__":
+
+    pdf_path = "4161_001.pdf"
+
+    # OCR
+    text = pdf_to_text(pdf_path)
+
+    print("OCR完了")
+
+    # 回答抽出
+    answers = extract_answers(text)
+
+    print("回答抽出完了")
+
+    # 採点
+    results, total_score = grade_exam(answers)
+
+    # 表示
+    for r in results:
+        print(r)
+
+    print(f"合計点: {total_score}")
+
+    # CSV保存
+    save_csv(
+        results,
+        total_score,
+        "土-26-017"
+    )
